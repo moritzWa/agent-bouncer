@@ -21,7 +21,7 @@ pub fn memory() -> Option<Memory> {
     if cfg!(target_os = "macos") {
         let vm = run("vm_stat", &[])?;
         let avail_gb = parse_vm_stat(&vm)?;
-        let swap_used_gb = run("sysctl", &["-n", "vm.swapusage"])
+        let swap_used_gb = run("/usr/sbin/sysctl", &["-n", "vm.swapusage"])
             .and_then(|s| parse_swapusage(&s))
             .unwrap_or(0.0);
         Some(Memory {
@@ -36,7 +36,7 @@ pub fn memory() -> Option<Memory> {
 
 pub fn total_ram_gb() -> Option<f64> {
     if cfg!(target_os = "macos") {
-        let bytes: f64 = run("sysctl", &["-n", "hw.memsize"])?.trim().parse().ok()?;
+        let bytes: f64 = run("/usr/sbin/sysctl", &["-n", "hw.memsize"])?.trim().parse().ok()?;
         Some(bytes / GB)
     } else {
         let info = std::fs::read_to_string("/proc/meminfo").ok()?;
