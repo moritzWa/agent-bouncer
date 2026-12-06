@@ -83,6 +83,7 @@ agent-bouncer log -n 50       # raw events as JSON lines
 | `AGENT_BOUNCER_SETTLE_MS` | 2000 | Time a new job gets to ramp up before another starts beside it |
 | `AGENT_BOUNCER_MIN_RUNNING` | 2 | Jobs that may always run together as far as CPU and load go, so a busy machine never leaves the line stuck behind one job (RAM and swap checks still apply) |
 | `AGENT_BOUNCER_MAX_LOAD` | 1.5 | One-minute load average per core above which no job starts beside a running one (0 turns it off) |
+| `AGENT_BOUNCER_MAX_COMPRESS` | 80 | MB per second the kernel compresses memory above which no job starts beside a running one. Once swap is full, swap-outs read 0 and compression is the only sign the Mac is thrashing (0 turns it off) |
 | `AGENT_BOUNCER_MAX_SWAPOUT` | 25 | MB per second written to swap above which no job starts beside a running one: the Mac is short of RAM right now (0 turns it off) |
 | `AGENT_BOUNCER_MAX_CPU` | 90 | Busy CPU percent above which no job is admitted (100 turns the check off) |
 | `AGENT_BOUNCER_DIR` | `~/.local/state/agent-bouncer` | State and event log |

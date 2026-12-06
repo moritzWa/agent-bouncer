@@ -19,6 +19,9 @@ pub struct Settings {
     pub max_load_per_core: f64,
     /// MB per second written to swap above which no job is let in beside a running one.
     pub max_swapout_mb_s: f64,
+    /// MB per second the kernel compresses memory above which no job is let in beside a
+    /// running one. Swap-outs read 0 once swap is full, so this is the pressure signal then.
+    pub max_compress_mb_s: f64,
     /// CPU cores the running jobs may be expected to use together.
     pub max_cores: f64,
     /// Jobs always allowed to run together as far as CPU and load go, so a busy machine
@@ -47,6 +50,7 @@ impl Settings {
             settle_ms: env_parse("AGENT_BOUNCER_SETTLE_MS").unwrap_or(2000),
             max_load_per_core: env_parse("AGENT_BOUNCER_MAX_LOAD").unwrap_or(1.5),
             max_swapout_mb_s: env_parse("AGENT_BOUNCER_MAX_SWAPOUT").unwrap_or(25.0),
+            max_compress_mb_s: env_parse("AGENT_BOUNCER_MAX_COMPRESS").unwrap_or(80.0),
             max_cores: env_parse("AGENT_BOUNCER_MAX_CORES")
                 .unwrap_or((cores as f64 * 1.25).round()),
             min_running: env_parse("AGENT_BOUNCER_MIN_RUNNING").unwrap_or(2),
@@ -215,6 +219,9 @@ pub struct Event {
     /// MB per second being written to swap when the event was logged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swapout_mb_s: Option<f64>,
+    /// MB per second being compressed when the event was logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compress_mb_s: Option<f64>,
     /// MB the whole machine wrote to swap while the job ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swapped_out_mb: Option<f64>,

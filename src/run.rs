@@ -34,6 +34,7 @@ struct Snapshot {
     swap_gb: Option<f64>,
     cpu: Option<f64>,
     swapout: Option<f64>,
+    compress: Option<f64>,
 }
 
 type Admitted = (Vec<(usize, File)>, Snapshot);
@@ -237,6 +238,15 @@ fn machine_check(
             return Err(("swap", snap));
         }
     }
+    if others_running && pred.ram_mb >= LIGHT_JOB_MB && settings.max_compress_mb_s > 0.0 {
+        snap.compress = sysinfo::compress_rate_mb_s();
+        if snap
+            .compress
+            .is_some_and(|rate| rate > settings.max_compress_mb_s)
+        {
+            return Err(("thrash", snap));
+        }
+    }
     if others_running && pred.ram_mb >= LIGHT_JOB_MB && settling(root, settings.settle_ms) {
         return Err(("settle", snap));
     }
@@ -293,6 +303,7 @@ fn explain(reason: &str) -> &'static str {
         "cores" => "the running jobs are already expected to use all the CPU cores",
         "load" => "the machine is overloaded",
         "swap" => "the machine is writing memory out to disk",
+        "thrash" => "the machine is compressing memory heavily (short of RAM, swap full)",
         _ => "busy",
     }
 }
@@ -456,6 +467,7 @@ pub fn run(opts: RunOpts) -> i32 {
                     e.swap_gb = snap.swap_gb;
                     e.cpu_busy = snap.cpu;
                     e.swapout_mb_s = snap.swapout.map(|v| (v * 10.0).round() / 10.0);
+                    e.compress_mb_s = snap.compress.map(|v| (v * 10.0).round() / 10.0);
                     e.reason = Some(why.into());
                     log_event(&root, &e);
                     if opts.wait {
@@ -512,6 +524,7 @@ pub fn run(opts: RunOpts) -> i32 {
     admit.swap_gb = admit_snap.swap_gb;
     admit.cpu_busy = admit_snap.cpu;
     admit.swapout_mb_s = admit_snap.swapout.map(|v| (v * 10.0).round() / 10.0);
+    admit.compress_mb_s = admit_snap.compress.map(|v| (v * 10.0).round() / 10.0);
     admit.est_mb = Some(pred.ram_mb);
     admit.est_cores = Some(pred.cores);
     admit.est_source = Some(pred.source.to_string());

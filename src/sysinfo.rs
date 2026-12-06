@@ -173,6 +173,20 @@ pub fn swapped_out_mb() -> Option<f64> {
 }
 
 pub fn parse_swapouts(text: &str) -> Option<f64> {
+    parse_vm_counter(text, "Swapouts:")
+}
+
+/// Total memory the system has compressed since boot, in MB. macOS only: when swap is
+/// full nothing more can be swapped out, and a short-of-RAM machine shows up here instead.
+pub fn compressed_mb() -> Option<f64> {
+    if cfg!(target_os = "macos") {
+        parse_vm_counter(&run("vm_stat", &[])?, "Compressions:")
+    } else {
+        None
+    }
+}
+
+fn parse_vm_counter(text: &str, name: &str) -> Option<f64> {
     let mut page = 4096.0;
     if let Some(start) = text.find("page size of ") {
         let rest = &text[start + "page size of ".len()..];
@@ -183,7 +197,7 @@ pub fn parse_swapouts(text: &str) -> Option<f64> {
     }
     let pages: f64 = text
         .lines()
-        .find_map(|l| l.strip_prefix("Swapouts:"))?
+        .find_map(|l| l.strip_prefix(name))?
         .trim()
         .trim_end_matches('.')
         .parse()
@@ -191,14 +205,26 @@ pub fn parse_swapouts(text: &str) -> Option<f64> {
     Some(pages * page / (1024.0 * 1024.0))
 }
 
-static LAST_SWAPOUT: std::sync::Mutex<Option<(std::time::Instant, f64)>> =
-    std::sync::Mutex::new(None);
+type Counter = std::sync::Mutex<Option<(std::time::Instant, f64)>>;
+static LAST_SWAPOUT: Counter = std::sync::Mutex::new(None);
+static LAST_COMPRESS: Counter = std::sync::Mutex::new(None);
 
 /// MB per second written to swap since the last look. Swap that is merely full is old
 /// news; swap that is being written right now means the machine is short of RAM.
 pub fn swapout_rate_mb_s() -> Option<f64> {
-    let now = (std::time::Instant::now(), swapped_out_mb()?);
-    let previous = LAST_SWAPOUT.lock().ok()?.replace(now);
+    counter_rate(&LAST_SWAPOUT, swapped_out_mb)
+}
+
+/// MB per second the kernel is compressing. With swap full this is the only sign of
+/// memory pressure: on 2026-12-05/06 stalls of everything on the Mac came with
+/// compression at 10,000+ pages per second while swap-outs read 0.
+pub fn compress_rate_mb_s() -> Option<f64> {
+    counter_rate(&LAST_COMPRESS, compressed_mb)
+}
+
+fn counter_rate(last: &Counter, read: fn() -> Option<f64>) -> Option<f64> {
+    let now = (std::time::Instant::now(), read()?);
+    let previous = last.lock().ok()?.replace(now);
     let (then, before) = match previous {
         Some(p)
             if p.0.elapsed() < Duration::from_secs(5)
@@ -208,8 +234,8 @@ pub fn swapout_rate_mb_s() -> Option<f64> {
         }
         _ => {
             std::thread::sleep(Duration::from_millis(300));
-            let again = (std::time::Instant::now(), swapped_out_mb()?);
-            *LAST_SWAPOUT.lock().ok()? = Some(again);
+            let again = (std::time::Instant::now(), read()?);
+            *last.lock().ok()? = Some(again);
             return Some(rate(now, again));
         }
     };
@@ -368,6 +394,14 @@ mod tests {
         let text = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nSwapins: 5.\nSwapouts: 64.\n";
         assert!((parse_swapouts(text).unwrap() - 1.0).abs() < 1e-9);
         assert_eq!(parse_swapouts("Pages free: 1.\n"), None);
+    }
+
+    #[test]
+    fn parses_total_compressions() {
+        let text = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nCompressions: 128.\nSwapouts: 64.\n";
+        assert!((parse_vm_counter(text, "Compressions:").unwrap() - 2.0).abs() < 1e-9);
+        assert!((parse_swapouts(text).unwrap() - 1.0).abs() < 1e-9);
+        assert_eq!(parse_vm_counter("Pages free: 1.\n", "Compressions:"), None);
     }
 
     #[test]
