@@ -144,7 +144,7 @@ fn admission_budget_check_waits_for_previous_publication() {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let log = std::fs::read_to_string(dir.path().join("events.jsonl")).unwrap_or_default();
-        if log.contains("\"reason\":\"settle\"") {
+        if log.contains("\"reason\":\"admission\"") {
             break;
         }
         assert!(
@@ -157,6 +157,56 @@ fn admission_budget_check_waits_for_previous_publication() {
     drop(lock);
     assert!(job.wait().unwrap().success());
     assert!(marker.exists());
+}
+
+#[test]
+fn lock_contention_preserves_heads_backfill_reason() {
+    use std::os::unix::io::AsRawFd;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("events.jsonl"), "{\"ts\":1,\"ev\":\"finish\",\"job\":\"seed\",\"label\":\"huge\",\"peak_rss_mb\":1000000000}\n").unwrap();
+    let mut head = spawn(
+        dir.path(),
+        4,
+        &[
+            "run",
+            "--wait",
+            "--max-wait",
+            "20",
+            "--label",
+            "huge",
+            "--",
+            "true",
+        ],
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(dir.path().join("events.jsonl"))
+        .unwrap()
+        .contains("\"reason\":\"ram\"")
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let lock = std::fs::File::open(dir.path().join("admission.lock")).unwrap();
+    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    while !std::fs::read_to_string(dir.path().join("events.jsonl"))
+        .unwrap()
+        .contains("\"reason\":\"admission\"")
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let info = std::fs::read_dir(dir.path().join("waiting"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "json"))
+        .unwrap();
+    let info: serde_json::Value = serde_json::from_slice(&std::fs::read(info).unwrap()).unwrap();
+    head.kill().ok();
+    head.wait().ok();
+    assert_eq!(info["reason"], "ram");
 }
 
 #[test]

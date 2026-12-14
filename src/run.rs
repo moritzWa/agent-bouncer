@@ -304,6 +304,7 @@ fn may_backfill(head: &WaitInfo, now: u64, ram_mb: u64, cores: f64) -> bool {
 fn explain(reason: &str) -> &'static str {
     match reason {
         "queue" => "other jobs are ahead in line",
+        "admission" => "another job is checking the resource budget",
         "slots" => "the AGENT_BOUNCER_SLOTS cap is reached",
         "ram" => "free RAM is below the floor",
         "cpu" => "the CPU is saturated",
@@ -469,7 +470,7 @@ pub fn run(opts: RunOpts) -> i32 {
         let attempt: Result<Admitted, &'static str> = if behind_head {
             Err("queue")
         } else if !locked {
-            Err("settle")
+            Err("admission")
         } else {
             match try_acquire(&root, settings.slots, opts.weight) {
                 None => Err("slots"),
@@ -490,7 +491,12 @@ pub fn run(opts: RunOpts) -> i32 {
                 }
                 if reason != why {
                     reason = why.into();
-                    waiter.set_reason(why);
+                    // Contending for the budget lock is transient, not the
+                    // head's resource bottleneck. Keep its last real reason
+                    // visible so backfill does not flip back to strict FIFO.
+                    if why != "admission" {
+                        waiter.set_reason(why);
+                    }
                     let mut e = event("block");
                     e.avail_gb = snap.avail_gb;
                     e.swap_gb = snap.swap_gb;
