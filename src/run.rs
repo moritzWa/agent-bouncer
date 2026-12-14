@@ -204,13 +204,7 @@ fn machine_check(
         snap.avail_gb = Some(mem.avail_gb);
         snap.swap_gb = Some(mem.swap_used_gb);
         let reserved = crate::headroom::reserved_mb(&running, now_ms());
-        if !crate::headroom::fits(
-            mem.avail_gb,
-            settings.min_free_gb,
-            reserved,
-            pred.ram_mb,
-            others_running,
-        ) {
+        if !crate::headroom::fits(mem.avail_gb, settings.min_free_gb, reserved, pred.ram_mb) {
             return Err(("ram", snap));
         }
     }
@@ -229,23 +223,19 @@ fn machine_check(
             return Err(("load", snap));
         }
     }
-    if others_running && settings.max_swapout_mb_s > 0.0 {
+    if settings.max_swapout_mb_s > 0.0 {
         snap.swapout = sysinfo::swapout_rate_mb_s();
-        if snap
-            .swapout
-            .is_some_and(|rate| rate > settings.max_swapout_mb_s)
-        {
-            return Err(("swap", snap));
-        }
     }
-    if others_running && pred.ram_mb >= LIGHT_JOB_MB && settings.max_compress_mb_s > 0.0 {
+    if settings.max_compress_mb_s > 0.0 {
         snap.compress = sysinfo::compress_rate_mb_s();
-        if snap
-            .compress
-            .is_some_and(|rate| rate > settings.max_compress_mb_s)
-        {
-            return Err(("thrash", snap));
-        }
+    }
+    if let Some(reason) = memory_pressure_reason(
+        snap.swapout,
+        snap.compress,
+        settings.max_swapout_mb_s,
+        settings.max_compress_mb_s,
+    ) {
+        return Err((reason, snap));
     }
     if others_running && pred.ram_mb >= LIGHT_JOB_MB && settling(root, settings.settle_ms) {
         return Err(("settle", snap));
@@ -259,6 +249,23 @@ fn machine_check(
         }
     }
     Ok(snap)
+}
+
+/// Pressure belongs to the whole machine, not just tracked jobs. Check both
+/// signals independently: swap-outs can stop when swap cannot grow any more.
+fn memory_pressure_reason(
+    swapout: Option<f64>,
+    compress: Option<f64>,
+    max_swapout: f64,
+    max_compress: f64,
+) -> Option<&'static str> {
+    if max_swapout > 0.0 && swapout.is_some_and(|rate| rate > max_swapout) {
+        Some("swap")
+    } else if max_compress > 0.0 && compress.is_some_and(|rate| rate > max_compress) {
+        Some("thrash")
+    } else {
+        None
+    }
 }
 
 const BACKFILL_MAX_MB: u64 = 1500;
@@ -656,6 +663,41 @@ pub fn run(opts: RunOpts) -> i32 {
 mod backfill_tests {
     use super::*;
 
+    #[test]
+    fn pressure_blocks_even_without_tracked_jobs_or_large_estimates() {
+        // The decision has no running-job count or job-size exemption.
+        assert_eq!(
+            memory_pressure_reason(Some(26.0), Some(0.0), 25.0, 80.0),
+            Some("swap")
+        );
+        // A full swap device may report no new swap-outs but keep compressing.
+        assert_eq!(
+            memory_pressure_reason(Some(0.0), Some(81.0), 25.0, 80.0),
+            Some("thrash")
+        );
+        assert_eq!(
+            memory_pressure_reason(None, Some(81.0), 25.0, 80.0),
+            Some("thrash")
+        );
+    }
+
+    #[test]
+    fn pressure_limits_allow_quiet_jobs_and_respect_disabled_checks() {
+        assert_eq!(
+            memory_pressure_reason(Some(25.0), Some(80.0), 25.0, 80.0),
+            None
+        );
+        assert_eq!(
+            memory_pressure_reason(Some(0.0), Some(0.0), 25.0, 80.0),
+            None
+        );
+        assert_eq!(
+            memory_pressure_reason(Some(100.0), Some(100.0), 0.0, 0.0),
+            None
+        );
+        assert_eq!(memory_pressure_reason(None, None, 25.0, 80.0), None);
+    }
+
     fn head(reason: &str, waited_ms: u64) -> WaitInfo {
         WaitInfo {
             job: "h".into(),
@@ -685,7 +727,12 @@ mod backfill_tests {
 
     #[test]
     fn a_core_stuck_head_that_waited_long_is_not_passed_again() {
-        assert!(may_backfill(&head("cores", 6 * 60_000), 1_000_000, 900, 1.2));
+        assert!(may_backfill(
+            &head("cores", 6 * 60_000),
+            1_000_000,
+            900,
+            1.2
+        ));
         assert!(!may_backfill(
             &head("cores", 16 * 60_000),
             1_000_000,
@@ -714,7 +761,12 @@ mod backfill_tests {
 
     #[test]
     fn tiny_jobs_pass_however_long_the_head_has_waited() {
-        assert!(may_backfill(&head("cores", 16 * 60_000), 1_000_000, 512, 0.5));
+        assert!(may_backfill(
+            &head("cores", 16 * 60_000),
+            1_000_000,
+            512,
+            0.5
+        ));
         assert!(!may_backfill(
             &head("cores", 16 * 60_000),
             1_000_000,

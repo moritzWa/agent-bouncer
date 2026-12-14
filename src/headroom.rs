@@ -122,18 +122,9 @@ pub fn reserved_mb(running: &[SlotInfo], now_ms: u64) -> u64 {
 }
 
 /// Whether a job expected to peak at `predicted_mb` can start without taking
-/// free RAM below the floor once everything running has reached its peak. With
-/// nothing running it only needs the floor, so a big job can never wait forever.
-pub fn fits(
-    avail_gb: f64,
-    min_free_gb: f64,
-    reserved_mb: u64,
-    predicted_mb: u64,
-    others_running: bool,
-) -> bool {
-    if !others_running {
-        return avail_gb >= min_free_gb;
-    }
+/// free RAM below the floor once everything running has reached its peak.
+/// The incoming job needs its full estimate even when no tracked jobs are running.
+pub fn fits(avail_gb: f64, min_free_gb: f64, reserved_mb: u64, predicted_mb: u64) -> bool {
     avail_gb - (reserved_mb + predicted_mb) as f64 / 1024.0 >= min_free_gb
 }
 
@@ -230,11 +221,17 @@ mod tests {
     #[test]
     fn admission_counts_jobs_that_have_not_peaked_yet() {
         // 16 GB free, one job at 0.1 GB that will reach 6 GB: a 5 GB job still fits above a 3 GB floor.
-        assert!(fits(16.0, 3.0, 5900, 5000, true));
+        assert!(fits(16.0, 3.0, 5900, 5000));
         // With 9 GB free it does not.
-        assert!(!fits(9.0, 3.0, 5900, 5000, true));
-        // Nothing running: only the floor matters, however big the job is.
-        assert!(fits(5.0, 3.0, 0, 20_000, false));
-        assert!(!fits(2.0, 3.0, 0, 100, false));
+        assert!(!fits(9.0, 3.0, 5900, 5000));
+    }
+
+    #[test]
+    fn first_job_needs_its_estimate_plus_the_floor() {
+        assert!(!fits(6.0, 3.0, 0, 6 * 1024));
+        assert!(!fits(5.0, 3.0, 0, 20_000));
+        assert!(!fits(2.0, 3.0, 0, 100));
+        assert!(fits(9.0, 3.0, 0, 6 * 1024));
+        assert!(fits(3.5, 3.0, 0, 200));
     }
 }

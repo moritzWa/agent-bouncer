@@ -17,10 +17,10 @@ pub struct Settings {
     pub settle_ms: u64,
     /// One-minute load average, per core, above which no job is let in beside a running one.
     pub max_load_per_core: f64,
-    /// MB per second written to swap above which no job is let in beside a running one.
+    /// MB per second written to swap above which no new job is let in.
     pub max_swapout_mb_s: f64,
-    /// MB per second the kernel compresses memory above which no job is let in beside a
-    /// running one. Swap-outs read 0 once swap is full, so this is the pressure signal then.
+    /// MB per second the kernel compresses memory above which no new job is let in.
+    /// Swap-outs read 0 once swap is full, so this is the pressure signal then.
     pub max_compress_mb_s: f64,
     /// CPU cores the running jobs may be expected to use together.
     pub max_cores: f64,

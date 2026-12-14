@@ -11,6 +11,7 @@ fn bouncer(dir: &Path, slots: usize) -> Command {
         .env("AGENT_BOUNCER_SETTLE_MS", "0")
         .env("AGENT_BOUNCER_MAX_LOAD", "0")
         .env("AGENT_BOUNCER_MAX_SWAPOUT", "0")
+        .env("AGENT_BOUNCER_MAX_COMPRESS", "0")
         .env("AGENT_BOUNCER_MODEL", "off")
         .env_remove("AGENT_BOUNCER_JOB");
     cmd
@@ -39,6 +40,35 @@ fn wait_for(path: &Path) {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn first_job_is_denied_when_its_estimate_does_not_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    // Seed an impossible estimate without a model call or a real allocation.
+    std::fs::write(
+        dir.path().join("events.jsonl"),
+        "{\"ts\":1,\"ev\":\"finish\",\"job\":\"seed\",\"label\":\"oversized\",\"peak_rss_mb\":1000000000}\n",
+    )
+    .unwrap();
+    let marker = dir.path().join("must-not-start");
+    let out = run_output(
+        dir.path(),
+        2,
+        &[
+            "run",
+            "--label",
+            "oversized",
+            "--",
+            "touch",
+            marker.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(75));
+    assert!(!marker.exists());
+    let log = std::fs::read_to_string(dir.path().join("events.jsonl")).unwrap();
+    assert!(log.contains("\"reason\":\"ram\""));
+    assert!(!log.contains("\"ev\":\"admit\""));
 }
 
 #[test]

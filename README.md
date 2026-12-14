@@ -58,11 +58,16 @@ agent-bouncer log -n 50       # raw events as JSON lines
 - **Admits by what a job needs, not a slot count.** A cheap model (Gemini Flash
   Lite via OpenRouter, about a second) predicts the job's peak RAM and cores from
   the closest past runs, which are measured for every job. A job starts when free
-  RAM stays above a floor and the cores fit. Small jobs slip in beside big ones.
+  RAM stays above a floor after reserving its estimate and the cores fit. The
+  first job needs the same RAM headroom. Small jobs slip in beside big ones.
   With no key it falls back to past runs. Details in the
   [explainer](https://moritzwa.github.io/agent-bouncer/how-it-works.html).
 - **Never kills a running job.** When the machine is full it stops admitting new
   jobs and nothing else.
+  Swap-out and compression checks apply even with no tracked jobs and to small
+  jobs too. High swap usage alone does not block admission: swap can remain
+  allocated after pressure subsides. Bouncer does not track detached VM
+  lifetimes or enforce a memory cap on jobs already running.
 - **Cleans up after jobs.** Each job runs in its own process group; leftover dev
   servers and headless browsers are stopped when it ends (`--no-reap` turns that
   off).
@@ -79,12 +84,12 @@ agent-bouncer log -n 50       # raw events as JSON lines
 | `AGENT_BOUNCER_MODEL_TIMEOUT` | 6 | Seconds to wait for the model before using past runs |
 | `AGENT_BOUNCER_MAX_CORES` | 1.25 x cores | Cores the running jobs may be expected to use together |
 | `AGENT_BOUNCER_SLOTS` | no limit | Optional hard cap on jobs at once; `--weight N` takes N of them |
-| `AGENT_BOUNCER_MIN_FREE_GB` | 3 | Free RAM floor for admitting a job |
+| `AGENT_BOUNCER_MIN_FREE_GB` | 3 | RAM that must remain after the incoming estimate and running jobs' reservations, including for the first job |
 | `AGENT_BOUNCER_SETTLE_MS` | 2000 | Time a new job gets to ramp up before another starts beside it |
 | `AGENT_BOUNCER_MIN_RUNNING` | 2 | Jobs that may always run together as far as CPU and load go, so a busy machine never leaves the line stuck behind one job (RAM and swap checks still apply) |
 | `AGENT_BOUNCER_MAX_LOAD` | 1.5 | One-minute load average per core above which no job starts beside a running one (0 turns it off) |
-| `AGENT_BOUNCER_MAX_COMPRESS` | 80 | MB per second the kernel compresses memory above which no job starts beside a running one. Once swap is full, swap-outs read 0 and compression is the only sign the Mac is thrashing (0 turns it off) |
-| `AGENT_BOUNCER_MAX_SWAPOUT` | 25 | MB per second written to swap above which no job starts beside a running one: the Mac is short of RAM right now (0 turns it off) |
+| `AGENT_BOUNCER_MAX_COMPRESS` | 80 | MB per second the kernel compresses memory above which no new job starts, even if swap-outs are 0 (0 turns it off) |
+| `AGENT_BOUNCER_MAX_SWAPOUT` | 25 | MB per second written to swap above which no new job starts (0 turns it off) |
 | `AGENT_BOUNCER_MAX_CPU` | 90 | Busy CPU percent above which no job is admitted (100 turns the check off) |
 | `AGENT_BOUNCER_DIR` | `~/.local/state/agent-bouncer` | State and event log |
 
