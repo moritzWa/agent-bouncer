@@ -269,7 +269,6 @@ fn memory_pressure_reason(
 }
 
 const BACKFILL_MAX_MB: u64 = 1500;
-const RAM_STUCK_BACKFILL_MAX_MB: u64 = 3000;
 const BACKFILL_MAX_CORES: f64 = 2.0;
 const BACKFILL_HEAD_PATIENCE_MS: u64 = 15 * 60_000;
 const TINY_MAX_MB: u64 = 700;
@@ -278,12 +277,14 @@ const TINY_MAX_CORES: f64 = 1.0;
 /// A small job may pass a big one that is stuck waiting for RAM or cores, so a
 /// 15-second test does not sit behind a 4 GB build. Tiny jobs take too little
 /// to delay the big one, so they always pass. A head stuck on RAM is only
-/// waiting for memory, so any job that fits in 3 GB passes however many
+/// waiting for memory, so any job may try the actual machine budget, however many
 /// cores it uses (its own check still guards the CPU budget) and however long
 /// the head has waited: a 6 GB build that cannot start while long jobs run
 /// (Nov 2026: 26 minutes, with 3 of 23 cores busy) must not hold the whole line.
 /// A Playwright e2e stuck 1h33m on RAM held 2 GB cargo tests the same way.
-/// The 3 GB limit still keeps other big jobs behind it.
+/// A fixed size cutoff leaves usable memory idle and strands jobs whose estimates
+/// exceed that cutoff, even if they fit. machine_check still enforces the floor,
+/// running-job reservations, CPU budget and memory-pressure gates for every job.
 /// Behind a head stuck on cores, mid-size jobs pass only for the first 15 minutes.
 fn may_backfill(head: &WaitInfo, now: u64, ram_mb: u64, cores: f64) -> bool {
     if !matches!(head.reason.as_str(), "ram" | "cores") {
@@ -292,7 +293,7 @@ fn may_backfill(head: &WaitInfo, now: u64, ram_mb: u64, cores: f64) -> bool {
     if ram_mb <= TINY_MAX_MB && cores <= TINY_MAX_CORES {
         return true;
     }
-    if head.reason == "ram" && ram_mb <= RAM_STUCK_BACKFILL_MAX_MB {
+    if head.reason == "ram" {
         return true;
     }
     ram_mb <= BACKFILL_MAX_MB
@@ -433,6 +434,21 @@ pub fn run(opts: RunOpts) -> i32 {
     let mut blocked: BTreeMap<String, u64> = BTreeMap::new();
     let mut reason = String::new();
 
+    // Serialize budget checks through publishing slot metadata. Otherwise two
+    // backfill candidates can both spend the same free memory before either
+    // becomes visible to running_jobs. This lock is never inherited by children.
+    let admission = match OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(root.join("admission.lock"))
+    {
+        Ok(file) => file,
+        Err(err) => {
+            eprintln!("agent-bouncer: cannot open admission lock: {err}");
+            return 1;
+        }
+    };
     let (held, admit_snap) = loop {
         let tick = last_tick.elapsed().as_millis() as u64;
         last_tick = Instant::now();
@@ -449,8 +465,11 @@ pub fn run(opts: RunOpts) -> i32 {
             && !waiter
                 .head_info()
                 .is_some_and(|head| may_backfill(&head, now_ms(), pred.ram_mb, pred.cores));
+        let locked = !behind_head && flock(&admission, libc::LOCK_EX | libc::LOCK_NB);
         let attempt: Result<Admitted, &'static str> = if behind_head {
             Err("queue")
+        } else if !locked {
+            Err("settle")
         } else {
             match try_acquire(&root, settings.slots, opts.weight) {
                 None => Err("slots"),
@@ -466,6 +485,9 @@ pub fn run(opts: RunOpts) -> i32 {
         match attempt {
             Ok(pair) => break pair,
             Err(why) => {
+                if locked {
+                    flock(&admission, libc::LOCK_UN);
+                }
                 if reason != why {
                     reason = why.into();
                     waiter.set_reason(why);
@@ -523,6 +545,7 @@ pub fn run(opts: RunOpts) -> i32 {
     write_slots(&root, &held, &info);
     write_atomic(&last_admit_path(&root), b"");
     drop(waiter);
+    drop(admission);
 
     let mut admit = event("admit");
     admit.wait_ms = Some(wait_ms);
@@ -718,8 +741,8 @@ mod backfill_tests {
     }
 
     #[test]
-    fn big_jobs_and_other_reasons_keep_the_line_strict() {
-        assert!(!may_backfill(&head("ram", 10_000), 1_000_000, 4_000, 1.0));
+    fn core_limits_and_other_reasons_keep_the_line_strict() {
+        assert!(may_backfill(&head("ram", 10_000), 1_000_000, 4_000, 1.0));
         assert!(!may_backfill(&head("cores", 10_000), 1_000_000, 900, 6.0));
         assert!(!may_backfill(&head("slots", 10_000), 1_000_000, 900, 1.0));
         assert!(!may_backfill(&head("queue", 10_000), 1_000_000, 900, 1.0));
@@ -742,7 +765,7 @@ mod backfill_tests {
     }
 
     #[test]
-    fn a_ram_stuck_head_never_holds_up_jobs_under_3_gb() {
+    fn a_ram_stuck_head_lets_every_job_try_the_actual_budget() {
         // Nov 2026: a 6.5 GB ship job waited 26 minutes for RAM and the
         // ffmpeg (669 MB, 8.5 cores) and pip jobs behind it waited with it.
         // Nov 26: a Playwright e2e waited 1h33m and 2 GB cargo tests waited too.
@@ -751,7 +774,8 @@ mod backfill_tests {
         assert!(may_backfill(&head("ram", waited), 1_000_000, 988, 2.4));
         assert!(may_backfill(&head("ram", waited), 1_000_000, 2_000, 1.0));
         assert!(may_backfill(&head("ram", 900_000), 1_000_000, 3_000, 2.3));
-        assert!(!may_backfill(&head("ram", waited), 1_000_000, 3_100, 1.0));
+        assert!(may_backfill(&head("ram", waited), 1_000_000, 3_100, 1.0));
+        assert!(may_backfill(&head("ram", waited), 1_000_000, 6_000, 4.0));
     }
 
     #[test]

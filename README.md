@@ -53,8 +53,11 @@ agent-bouncer log -n 50       # raw events as JSON lines
 
 ## What it does
 
-- **First come, first served.** Waiters are admitted in arrival order. A waiter
-  that dies leaves the line on its own.
+- **Arrival order, with backfilling.** A job waiting for RAM does not hold up
+  later jobs that fit the available memory and CPU budgets. Every admission
+  still preserves the RAM floor, running-job reservations and pressure checks.
+  Budget checks are serialized so jobs cannot reserve the same memory twice.
+  A waiter that dies leaves the line on its own.
 - **Admits by what a job needs, not a slot count.** A cheap model (Gemini Flash
   Lite via OpenRouter, about a second) predicts the job's peak RAM and cores from
   the closest past runs, which are measured for every job. A job starts when free
