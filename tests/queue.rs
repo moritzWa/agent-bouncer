@@ -72,6 +72,94 @@ fn first_job_is_denied_when_its_estimate_does_not_fit() {
 }
 
 #[test]
+fn fitting_job_over_three_gb_passes_ram_blocked_head_but_oversized_job_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("events.jsonl"),
+        concat!(
+            "{\"ts\":1,\"ev\":\"finish\",\"job\":\"seed\",\"label\":\"oversized\",\"peak_rss_mb\":1000000000}\n",
+            "{\"ts\":1,\"ev\":\"finish\",\"job\":\"seed2\",\"label\":\"fits\",\"peak_rss_mb\":3101}\n"
+        ),
+    ).unwrap();
+    let mut head = spawn(
+        dir.path(),
+        4,
+        &[
+            "run",
+            "--wait",
+            "--max-wait",
+            "20",
+            "--label",
+            "oversized",
+            "--",
+            "true",
+        ],
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let log = std::fs::read_to_string(dir.path().join("events.jsonl")).unwrap();
+        if log.contains("\"reason\":\"ram\"") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "head never reached RAM gate");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let out = run_output(dir.path(), 4, &["run", "--label", "fits", "--", "true"]);
+    let denied = run_output(
+        dir.path(),
+        4,
+        &["run", "--label", "oversized", "--", "true"],
+    );
+    head.kill().ok();
+    head.wait().ok();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(denied.status.code(), Some(75));
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("free RAM"));
+}
+
+#[test]
+fn admission_budget_check_waits_for_previous_publication() {
+    use std::os::unix::io::AsRawFd;
+    let dir = tempfile::tempdir().unwrap();
+    let lock = std::fs::File::create(dir.path().join("admission.lock")).unwrap();
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let marker = dir.path().join("admitted");
+    let mut job = spawn(
+        dir.path(),
+        2,
+        &[
+            "run",
+            "--wait",
+            "--max-wait",
+            "20",
+            "--",
+            "touch",
+            marker.to_str().unwrap(),
+        ],
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let log = std::fs::read_to_string(dir.path().join("events.jsonl")).unwrap_or_default();
+        if log.contains("\"reason\":\"settle\"") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "job did not wait for admission lock"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(!marker.exists());
+    drop(lock);
+    assert!(job.wait().unwrap().success());
+    assert!(marker.exists());
+}
+
+#[test]
 fn passes_through_exit_code_and_logs() {
     let dir = tempfile::tempdir().unwrap();
     let out = run_output(dir.path(), 2, &["run", "--", "sh", "-c", "exit 7"]);
