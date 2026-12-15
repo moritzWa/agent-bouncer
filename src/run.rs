@@ -33,7 +33,7 @@ pub const EXIT_USAGE: i32 = 64;
 
 #[derive(Default, Clone)]
 struct Snapshot {
-    disk: Option<crate::disk::Issue>,
+    disk: Option<Box<crate::disk::Issue>>,
     avail_gb: Option<f64>,
     swap_gb: Option<f64>,
     cpu: Option<f64>,
@@ -259,7 +259,7 @@ fn machine_check(
         crate::disk::check(paths, settings.min_disk_gb, disk_device, disk_mb, &running)
     {
         let reason = issue.reason();
-        snap.disk = Some(issue);
+        snap.disk = Some(Box::new(issue));
         return Err((reason, snap));
     }
     Ok(snap)
@@ -585,7 +585,7 @@ pub fn run(opts: RunOpts) -> i32 {
                     // head's resource bottleneck. Keep its last real reason
                     // visible so backfill does not flip back to strict FIFO.
                     let mut e = event("block");
-                    e.disk = snap.disk.clone();
+                    e.disk = snap.disk.as_deref().cloned();
                     e.avail_gb = snap.avail_gb;
                     e.swap_gb = snap.swap_gb;
                     e.cpu_busy = snap.cpu;
