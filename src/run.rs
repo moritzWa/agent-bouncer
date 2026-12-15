@@ -23,13 +23,17 @@ pub struct RunOpts {
     pub label: Option<String>,
     pub reap: bool,
     pub hint: crate::predict::Hint,
+    pub disk_paths: Vec<PathBuf>,
+    pub disk_mb: Option<u64>,
+    pub guest_disk_check: Option<PathBuf>,
 }
 
 pub const EXIT_BUSY: i32 = 75;
 pub const EXIT_USAGE: i32 = 64;
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 struct Snapshot {
+    disk: Option<crate::disk::Issue>,
     avail_gb: Option<f64>,
     swap_gb: Option<f64>,
     cpu: Option<f64>,
@@ -196,6 +200,9 @@ fn machine_check(
     root: &Path,
     settings: &Settings,
     pred: &crate::predict::Prediction,
+    paths: &[PathBuf],
+    disk_device: Option<u64>,
+    disk_mb: u64,
 ) -> Result<Snapshot, (&'static str, Snapshot)> {
     let mut snap = Snapshot::default();
     let (running, _) = crate::status::running_jobs(root, settings.slots);
@@ -248,6 +255,13 @@ fn machine_check(
             }
         }
     }
+    if let Err(issue) =
+        crate::disk::check(paths, settings.min_disk_gb, disk_device, disk_mb, &running)
+    {
+        let reason = issue.reason();
+        snap.disk = Some(issue);
+        return Err((reason, snap));
+    }
     Ok(snap)
 }
 
@@ -287,6 +301,11 @@ const TINY_MAX_CORES: f64 = 1.0;
 /// running-job reservations, CPU budget and memory-pressure gates for every job.
 /// Behind a head stuck on cores, mid-size jobs pass only for the first 15 minutes.
 fn may_backfill(head: &WaitInfo, now: u64, ram_mb: u64, cores: f64) -> bool {
+    // A target-specific guest problem says nothing about another guest/host.
+    // Every backfill candidate still passes its own probe and host budgets.
+    if matches!(head.reason.as_str(), "guest-disk" | "guest-disk-check") {
+        return true;
+    }
     if !matches!(head.reason.as_str(), "ram" | "cores") {
         return false;
     }
@@ -307,6 +326,10 @@ fn explain(reason: &str) -> &'static str {
         "admission" => "another job is checking the resource budget",
         "slots" => "the AGENT_BOUNCER_SLOTS cap is reached",
         "ram" => "free RAM is below the floor",
+        "disk" => "available host disk space is below the floor plus reservations",
+        "disk-check" => "a required host filesystem could not be checked",
+        "guest-disk" => "available guest disk space is below the floor",
+        "guest-disk-check" => "the trusted guest disk probe failed or returned stale data",
         "cpu" => "the CPU is saturated",
         "settle" => "the last job is still starting up",
         "cores" => "the running jobs are already expected to use all the CPU cores",
@@ -366,6 +389,11 @@ fn write_slots(root: &Path, held: &[(usize, File)], info: &SlotInfo) {
 
 pub fn run(opts: RunOpts) -> i32 {
     if std::env::var_os("AGENT_BOUNCER_JOB").is_some() {
+        if !opts.disk_paths.is_empty() || opts.disk_mb.is_some() || opts.guest_disk_check.is_some()
+        {
+            eprintln!("agent-bouncer: nested disk requests are unsupported; put disk flags on the outer guard");
+            return EXIT_USAGE;
+        }
         return exec_directly(&opts.command);
     }
     let settings = Settings::from_env();
@@ -390,6 +418,19 @@ pub fn run(opts: RunOpts) -> i32 {
     let cwd = std::env::current_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
+    if opts
+        .guest_disk_check
+        .as_ref()
+        .is_some_and(|p| !p.is_absolute())
+    {
+        eprintln!("agent-bouncer: --guest-disk-check must be an absolute executable path");
+        return EXIT_USAGE;
+    }
+    let paths: Vec<PathBuf> = [PathBuf::from(&cwd), root.clone(), std::env::temp_dir()]
+        .into_iter()
+        .chain(opts.disk_paths.iter().map(|p| PathBuf::from(&cwd).join(p)))
+        .collect();
+    let disk_device = crate::disk::device(Path::new(&cwd));
     let running_now = crate::status::running_jobs(&root, settings.slots).0;
     let pred = crate::predict::predict(
         &root,
@@ -466,21 +507,62 @@ pub fn run(opts: RunOpts) -> i32 {
             && !waiter
                 .head_info()
                 .is_some_and(|head| may_backfill(&head, now_ms(), pred.ram_mb, pred.cores));
-        let locked = !behind_head && flock(&admission, libc::LOCK_EX | libc::LOCK_NB);
+        // External probes never hold up the host admission lock. The probe is
+        // explicitly trusted to inspect an already-running guest, never boot it.
+        if !behind_head && opts.guest_disk_check.is_some() {
+            waiter.set_reason("guest-disk-check");
+        }
+        let guest = if behind_head {
+            Ok(None)
+        } else {
+            crate::disk::guest_check(opts.guest_disk_check.as_deref(), settings.min_guest_disk_gb)
+        };
+        let locked =
+            !behind_head && guest.is_ok() && flock(&admission, libc::LOCK_EX | libc::LOCK_NB);
         let attempt: Result<Admitted, &'static str> = if behind_head {
             Err("queue")
+        } else if let Err(why) = guest {
+            Err(why)
         } else if !locked {
             Err("admission")
+        } else if guest
+            .ok()
+            .flatten()
+            .is_some_and(|at| at.elapsed() > Duration::from_secs(2))
+        {
+            Err("guest-disk-check")
         } else {
             match try_acquire(&root, settings.slots, opts.weight) {
                 None => Err("slots"),
-                Some(held) => match machine_check(&root, &settings, &pred) {
-                    Ok(s) => Ok((held, s)),
-                    Err((why, s)) => {
-                        snap = s;
-                        Err(why)
+                Some(held) => {
+                    match machine_check(
+                        &root,
+                        &settings,
+                        &pred,
+                        &paths,
+                        disk_device,
+                        opts.disk_mb.unwrap_or(0),
+                    ) {
+                        Ok(s) => {
+                            // Host checks may sample CPU/pressure. Do not publish a
+                            // guest admission whose probe aged out during those reads.
+                            if guest
+                                .ok()
+                                .flatten()
+                                .is_some_and(|at| at.elapsed() > Duration::from_secs(2))
+                            {
+                                snap = s;
+                                Err("guest-disk-check")
+                            } else {
+                                Ok((held, s))
+                            }
+                        }
+                        Err((why, s)) => {
+                            snap = s;
+                            Err(why)
+                        }
                     }
-                },
+                }
             }
         };
         match attempt {
@@ -489,15 +571,18 @@ pub fn run(opts: RunOpts) -> i32 {
                 if locked {
                     flock(&admission, libc::LOCK_UN);
                 }
+                // Restore the actual resource reason after a temporary guest
+                // probe marker, even when the previous attempt had this reason.
+                if why != "admission" && waiter.info.reason != why {
+                    waiter.set_reason(why);
+                }
                 if reason != why {
                     reason = why.into();
                     // Contending for the budget lock is transient, not the
                     // head's resource bottleneck. Keep its last real reason
                     // visible so backfill does not flip back to strict FIFO.
-                    if why != "admission" {
-                        waiter.set_reason(why);
-                    }
                     let mut e = event("block");
+                    e.disk = snap.disk.clone();
                     e.avail_gb = snap.avail_gb;
                     e.swap_gb = snap.swap_gb;
                     e.cpu_busy = snap.cpu;
@@ -535,6 +620,9 @@ pub fn run(opts: RunOpts) -> i32 {
     let wait_ms = started.elapsed().as_millis() as u64;
 
     let mut info = SlotInfo {
+        disk_paths: paths.clone(),
+        disk_device,
+        disk_mb: opts.disk_mb.unwrap_or(0),
         job: job.clone(),
         pid,
         label: opts.label.clone(),
@@ -616,6 +704,7 @@ pub fn run(opts: RunOpts) -> i32 {
     let mut cpu_ref: Option<(f64, Instant)> = None;
     let mut last_sample = Instant::now() - Duration::from_millis(1500);
     let mut signalled: Option<Instant> = None;
+    let mut disk_reason = None;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -636,6 +725,27 @@ pub fn run(opts: RunOpts) -> i32 {
         }
         if last_sample.elapsed() >= Duration::from_secs(2) {
             last_sample = Instant::now();
+            // Monitor only this job's paths/guest. New admissions independently
+            // recheck all live host paths under the publication lock.
+            let issue = crate::disk::check(&paths, settings.min_disk_gb, None, 0, &[]).err();
+            let current = issue.as_ref().map(|i| i.reason()).or_else(|| {
+                crate::disk::guest_check(
+                    opts.guest_disk_check.as_deref(),
+                    settings.min_guest_disk_gb,
+                )
+                .err()
+            });
+            if current != disk_reason {
+                let mut e = event(if current.is_some() {
+                    "disk-low"
+                } else {
+                    "disk-recovered"
+                });
+                e.reason = current.map(str::to_string);
+                e.disk = issue;
+                log_event(&root, &e);
+                disk_reason = current;
+            }
             if let Some(mem) = sysinfo::memory() {
                 min_avail = Some(min_avail.map_or(mem.avail_gb, |m| m.min(mem.avail_gb)));
                 max_swap = Some(max_swap.map_or(mem.swap_used_gb, |m| m.max(mem.swap_used_gb)));

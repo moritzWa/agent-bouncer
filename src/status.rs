@@ -257,6 +257,9 @@ mod estimate_tests {
 
     fn slot(label: &str, started_ms: u64) -> SlotInfo {
         SlotInfo {
+            disk_paths: Vec::new(),
+            disk_device: None,
+            disk_mb: 0,
             job: label.into(),
             pid: 1,
             label: Some(label.into()),
@@ -332,7 +335,10 @@ mod estimate_tests {
     fn running_jobs_alone_give_no_estimate() {
         let dir = tempfile::tempdir().unwrap();
         history(dir.path(), &[("a", 7_200_000)]);
-        assert_eq!(estimate_free_ms(dir.path(), 2, &[slot("a", 0)], &[], 1_000), None);
+        assert_eq!(
+            estimate_free_ms(dir.path(), 2, &[slot("a", 0)], &[], 1_000),
+            None
+        );
     }
 
     #[test]

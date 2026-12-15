@@ -1,3 +1,4 @@
+mod disk;
 mod headroom;
 mod predict;
 mod run;
@@ -72,6 +73,15 @@ enum Cmd {
         /// Do not kill leftover processes of the job when it ends.
         #[arg(long)]
         no_reap: bool,
+        /// Additional host path to check (repeatable, must already exist).
+        #[arg(long)]
+        disk_path: Vec<std::path::PathBuf>,
+        /// Expected additional disk use on the working directory's filesystem.
+        #[arg(long, value_parser = parse_mb_arg)]
+        expect_disk: Option<u64>,
+        /// Trusted read-only executable probing an already-running guest.
+        #[arg(long)]
+        guest_disk_check: Option<std::path::PathBuf>,
         #[command(flatten)]
         expect: Expect,
         #[arg(last = true, required = true, allow_hyphen_values = true)]
@@ -119,6 +129,9 @@ fn main() {
             weight,
             label,
             no_reap,
+            disk_path,
+            expect_disk,
+            guest_disk_check,
             expect,
             command,
         } => run::run(run::RunOpts {
@@ -128,6 +141,9 @@ fn main() {
             weight,
             label,
             reap: !no_reap,
+            disk_paths: disk_path,
+            disk_mb: expect_disk,
+            guest_disk_check,
             hint: expect.hint(),
         }),
         Cmd::Status { json, cpu } => {

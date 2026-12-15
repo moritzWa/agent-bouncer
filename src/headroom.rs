@@ -143,6 +143,9 @@ mod tests {
 
     fn running(est: u64, rss: u64) -> SlotInfo {
         SlotInfo {
+            disk_paths: Vec::new(),
+            disk_device: None,
+            disk_mb: 0,
             job: "j".into(),
             pid: 1,
             label: None,
