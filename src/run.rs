@@ -428,7 +428,10 @@ pub fn run(opts: RunOpts) -> i32 {
     }
     let paths: Vec<PathBuf> = [PathBuf::from(&cwd), root.clone(), std::env::temp_dir()]
         .into_iter()
-        .chain(opts.disk_paths.iter().map(|p| PathBuf::from(&cwd).join(p)))
+        .chain(opts.disk_paths.iter().cloned())
+        // Another caller can inspect these paths from a different directory.
+        // Capture state/temp overrides and explicit paths in this caller's cwd.
+        .map(|p| Path::new(&cwd).join(p))
         .collect();
     let disk_device = crate::disk::device(Path::new(&cwd));
     let running_now = crate::status::running_jobs(&root, settings.slots).0;

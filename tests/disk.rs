@@ -52,6 +52,59 @@ fn first_small_job_obeys_host_floor_and_explicit_hint() {
 }
 
 #[test]
+fn relative_state_temp_and_explicit_paths_survive_a_different_callers_cwd() {
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("work");
+    let other = root.path().join("other/deeper");
+    for path in [
+        &work,
+        &other,
+        &root.path().join("tmpdir"),
+        &work.join("artifacts"),
+    ] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let started = root.path().join("started");
+    let stop = root.path().join("stop");
+    let mut running = bouncer(Path::new("../state"))
+        .current_dir(&work)
+        .env("TMPDIR", "../tmpdir")
+        .args(["run", "--disk-path", "artifacts", "--", "sh", "-c"])
+        .arg(format!(
+            "touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
+            started.display(),
+            stop.display()
+        ))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until(|| started.exists());
+    let status = bouncer(Path::new("../../state"))
+        .current_dir(&other)
+        .env("TMPDIR", "../../tmpdir")
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    let all_absolute = report["running"][0]["disk_paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|p| Path::new(p.as_str().unwrap()).is_absolute());
+    let out = bouncer(Path::new("../../state"))
+        .current_dir(&other)
+        .env("TMPDIR", "../../tmpdir")
+        .args(["run", "--", "true"])
+        .output()
+        .unwrap();
+    std::fs::write(stop, "").unwrap();
+    assert!(running.wait().unwrap().success());
+    assert!(all_absolute, "{report}");
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
 fn explicit_missing_path_fails_closed() {
     let root = tempfile::tempdir().unwrap();
     let out = bouncer(root.path())
