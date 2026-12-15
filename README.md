@@ -36,6 +36,7 @@ background and a crashed job can never leak a lock.
 agent-bouncer run --wait -- cargo test
 agent-bouncer run --wait -- pnpm playwright test
 agent-bouncer run --max-wait 600 --label evals -- ./run-evals.sh
+agent-bouncer run --wait --expect-disk 8gb --disk-path /path/to/existing/output -- ./build.sh
 ```
 
 Without `--wait` it exits 75 straight away when busy. With `--wait` it queues.
@@ -71,12 +72,27 @@ agent-bouncer log -n 50       # raw events as JSON lines
   jobs too. High swap usage alone does not block admission: swap can remain
   allocated after pressure subsides. Bouncer does not track detached VM
   lifetimes or enforce a memory cap on jobs already running.
+- **Checks disk headroom.** Every admission checks available bytes on the working
+  directory, state directory and temporary directory filesystems, plus explicit
+  `--disk-path` paths and host paths of running jobs. Shared devices count once.
+  A missing or unreadable path blocks admission. Disk checks are inside the same
+  lock as RAM checks and slot publication. `--expect-disk 8gb` reserves 8 GiB of
+  additional space on the working directory's filesystem, separate from the floor.
+  Only explicit hints reserve disk; the model never predicts disk use. Reservations
+  are held in full until the job finishes, even after some space has been written.
+  This is deliberately conservative and can delay later jobs.
+  The existing two-second job sampler logs `disk-low` and `disk-recovered`
+  transitions locally. New admissions recheck actual space; no daemon, cache
+  deletion, pruning, pause or disk-triggered killing is involved. An already-running
+  writer can still fill a disk. These checks do not cap its writes.
 - **Cleans up after jobs.** Each job runs in its own process group; leftover dev
   servers and headless browsers are stopped when it ends (`--no-reap` turns that
   off).
 - **Measures itself.** Every wait, refusal and run goes into an event log;
   `stats` shows waits, what blocked them and each command's peak RAM.
 - **No deadlocks.** A job that calls `agent-bouncer` itself runs directly.
+  Nested jobs inherit the outer guard's coverage. Explicit nested disk flags are
+  rejected with exit 64; put disk paths, hints and probes on the outer guard.
 
 ## Settings
 
@@ -88,6 +104,8 @@ agent-bouncer log -n 50       # raw events as JSON lines
 | `AGENT_BOUNCER_MAX_CORES` | 1.25 x cores | Cores the running jobs may be expected to use together |
 | `AGENT_BOUNCER_SLOTS` | no limit | Optional hard cap on jobs at once; `--weight N` takes N of them |
 | `AGENT_BOUNCER_MIN_FREE_GB` | 3 | RAM that must remain after the incoming estimate and running jobs' reservations, including for the first job |
+| `AGENT_BOUNCER_MIN_DISK_GB` | 10 | Host GiB that must remain on each checked filesystem after explicit disk reservations (0 removes the floor, not reservations) |
+| `AGENT_BOUNCER_MIN_GUEST_DISK_GB` | 4 | Guest GiB floor when an explicit trusted guest probe is supplied |
 | `AGENT_BOUNCER_SETTLE_MS` | 2000 | Time a new job gets to ramp up before another starts beside it |
 | `AGENT_BOUNCER_MIN_RUNNING` | 2 | Jobs that may always run together as far as CPU and load go, so a busy machine never leaves the line stuck behind one job (RAM and swap checks still apply) |
 | `AGENT_BOUNCER_MAX_LOAD` | 1.5 | One-minute load average per core above which no job starts beside a running one (0 turns it off) |
@@ -99,6 +117,27 @@ agent-bouncer log -n 50       # raw events as JSON lines
 **Setup:** nothing to configure. If `OPENROUTER_API_KEY` is already in your
 environment it is used; otherwise put a key in `~/.config/agent-bouncer/openrouter-key`.
 Run `agent-bouncer doctor` to check it. With no key it predicts from past runs.
+
+### Explicit guest disk checks
+
+Host free space does not prove a guest has space. For a guest-targeted job, supply
+`--guest-disk-check /absolute/path/to/trusted-probe`. Bouncer runs that executable
+directly, without shell evaluation or arguments. The probe must freshly read
+available bytes from an **already-running** guest and print one unsigned integer
+in bytes (optional surrounding whitespace). It must be read-only, never boot a
+stopped VM, and exit nonzero when the guest is stopped or unavailable. This is a
+trusted executable contract, not a sandbox for untrusted commands. Bouncer never
+guesses a guest, VM manager, command or backing image path. Use `--disk-path` for
+an existing host backing directory when it lives on another host filesystem.
+
+Probes have a two-second process-group deadline and a 64-byte output limit.
+Failure, invalid output or an expired local monotonic sample blocks the targeted
+job. Guest reads happen outside the admission lock so a slow guest does not hold
+up unrelated host jobs. Guest space can change between its read and host admission;
+there is no atomic guest/host reservation. The guest floor applies only to jobs
+that supply that probe, not unrelated targets. A running job checks its own probe
+in its existing sampler and logs transitions, but is never killed for low disk.
+Guest disk demand is not reserved by `--expect-disk`, which is host-cwd-only.
 
 **Privacy:** with a key set, each job sends its command line, directory, the
 package.json script it runs, machine load and the commands and peak numbers of a

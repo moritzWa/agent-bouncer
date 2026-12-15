@@ -12,6 +12,8 @@ const LOG_ROTATE_BYTES: u64 = 20 * 1024 * 1024;
 pub struct Settings {
     pub slots: usize,
     pub min_free_gb: f64,
+    pub min_disk_gb: f64,
+    pub min_guest_disk_gb: f64,
     pub max_cpu_busy: f64,
     /// Milliseconds a new job gets to ramp up before another starts beside it.
     pub settle_ms: u64,
@@ -46,6 +48,12 @@ impl Settings {
                 .or_else(recorded_slots)
                 .unwrap_or(default_slots),
             min_free_gb: env_parse("AGENT_BOUNCER_MIN_FREE_GB").unwrap_or(3.0),
+            min_disk_gb: env_parse("AGENT_BOUNCER_MIN_DISK_GB")
+                .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+                .unwrap_or(10.0),
+            min_guest_disk_gb: env_parse("AGENT_BOUNCER_MIN_GUEST_DISK_GB")
+                .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+                .unwrap_or(4.0),
             max_cpu_busy: env_parse("AGENT_BOUNCER_MAX_CPU").unwrap_or(90.0),
             settle_ms: env_parse("AGENT_BOUNCER_SETTLE_MS").unwrap_or(2000),
             max_load_per_core: env_parse("AGENT_BOUNCER_MAX_LOAD").unwrap_or(1.5),
@@ -158,6 +166,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Event {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<crate::disk::Issue>,
     pub ts: u64,
     pub ev: String,
     pub job: String,
@@ -298,6 +308,13 @@ pub fn read_events(root: &Path) -> Vec<Event> {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SlotInfo {
+    /// Explicit host paths remain checked by later admissions while this job runs.
+    #[serde(default)]
+    pub disk_paths: Vec<PathBuf>,
+    #[serde(default)]
+    pub disk_device: Option<u64>,
+    #[serde(default)]
+    pub disk_mb: u64,
     pub job: String,
     pub pid: u32,
     pub label: Option<String>,

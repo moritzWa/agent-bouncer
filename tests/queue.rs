@@ -7,6 +7,7 @@ fn bouncer(dir: &Path, slots: usize) -> Command {
     cmd.env("AGENT_BOUNCER_DIR", dir)
         .env("AGENT_BOUNCER_SLOTS", slots.to_string())
         .env("AGENT_BOUNCER_MIN_FREE_GB", "0")
+        .env("AGENT_BOUNCER_MIN_DISK_GB", "0")
         .env("AGENT_BOUNCER_MAX_CPU", "100")
         .env("AGENT_BOUNCER_SETTLE_MS", "0")
         .env("AGENT_BOUNCER_MAX_LOAD", "0")
