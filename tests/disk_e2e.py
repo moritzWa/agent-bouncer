@@ -11,6 +11,14 @@ import subprocess
 import sys
 import time
 
+def writer_script(fill, marker, stop):
+    writer = ("from pathlib import Path\nimport time\n"
+              f"Path({str(fill)!r}).write_bytes(b'x'*(26*1024*1024))\n"
+              f"Path({str(marker)!r}).touch()\n"
+              f"while not Path({str(stop)!r}).exists():\n    time.sleep(.05)\n")
+    compile(writer, '<fixture-writer>', 'exec')
+    return writer
+
 current, baseline, output = map(lambda p: Path(p).resolve(), sys.argv[1:])
 output.mkdir(parents=True, exist_ok=True)
 fixture = output / "filesystem"
@@ -41,6 +49,8 @@ def read_events(state):
     return [json.loads(s) for s in path.read_text().splitlines()] if path.exists() else []
 
 probe = output / "probe"
+writers = {target: writer_script(fixture / "fill", output / (target + "-writer"), output / (target + "-stop"))
+           for target in ("host", "guest")}
 probe.write_text("#!/usr/bin/env python3\nimport os\ns=os.statvfs(" + repr(str(fixture)) + ")\nprint(s.f_bavail*s.f_frsize)\n")
 probe.chmod(0o700)
 subprocess.run(["sudo", "mount", "-t", "tmpfs", "-o", "size=32m,mode=1777", "tmpfs", str(fixture)], check=True)
@@ -51,13 +61,12 @@ try:
         stop = output / (target + "-stop")
         fill = fixture / "fill"
         flags = ["--disk-path", str(fixture)] if target == "host" else ["--guest-disk-check", str(probe)]
-        writer = ("from pathlib import Path; import time; "
-                  f"Path({str(fill)!r}).write_bytes(b'x'*(26*1024*1024)); "
-                  f"Path({str(marker)!r}).touch(); "
-                  f"exec('while not Path({str(stop)!r}).exists(): time.sleep(.05)')")
+        writer = writers[target]
+        errors = (output / (target + "-writer.stderr")).open("wb")
         active = subprocess.Popen([str(current), "run", *flags, "--", "python3", "-c", writer],
                                   env={**env, "AGENT_BOUNCER_DIR": str(output / state)},
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                  stdout=subprocess.DEVNULL, stderr=errors)
+        errors.close()
         try:
             checkpoint(marker.exists, "writer starts")
             checkpoint(lambda: any(e["ev"] == "disk-low" for e in read_events(state)), "low transition")
