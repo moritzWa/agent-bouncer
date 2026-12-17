@@ -377,6 +377,23 @@ fn leftover_daemons_are_reaped_when_the_job_ends() {
 }
 
 #[test]
+fn jobs_run_at_lower_priority_so_the_desktop_stays_responsive() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_output(
+        dir.path(),
+        1,
+        &["run", "--", "sh", "-c", "ps -o nice= -p $$"],
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "10");
+    let out = bouncer(dir.path(), 1)
+        .env("AGENT_BOUNCER_NICE", "0")
+        .args(["run", "--", "sh", "-c", "ps -o nice= -p $$"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
+}
+
+#[test]
 fn status_and_stats_run() {
     let dir = tempfile::tempdir().unwrap();
     run_output(dir.path(), 2, &["run", "--label", "demo", "--", "true"]);

@@ -33,6 +33,9 @@ pub struct Settings {
     pub model: Option<String>,
     /// Seconds to wait for the model before using what past runs say.
     pub model_timeout_secs: u64,
+    /// Niceness given to every admitted job, so interactive apps keep the CPU
+    /// when a job (an Xcode build, a test suite) spreads over every core. 0 turns it off.
+    pub job_nice: i32,
 }
 
 /// No limit on jobs at once: RAM, cores and load decide. Lock files are made as needed.
@@ -68,6 +71,9 @@ impl Settings {
                 Err(_) => Some("google/gemini-3.1-flash-lite".to_string()),
             },
             model_timeout_secs: env_parse("AGENT_BOUNCER_MODEL_TIMEOUT").unwrap_or(6),
+            job_nice: env_parse("AGENT_BOUNCER_NICE")
+                .map(|n: i32| n.clamp(0, 19))
+                .unwrap_or(10),
         }
     }
 }

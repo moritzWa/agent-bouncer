@@ -666,6 +666,7 @@ pub fn run(opts: RunOpts) -> i32 {
     log_event(&root, &admit);
 
     let fds: Vec<i32> = held.iter().map(|(_, f)| f.as_raw_fd()).collect();
+    let nice = settings.job_nice;
     let mut command = Command::new(&opts.command[0]);
     command
         .args(&opts.command[1..])
@@ -673,6 +674,9 @@ pub fn run(opts: RunOpts) -> i32 {
     unsafe {
         command.pre_exec(move || {
             libc::setsid();
+            if nice > 0 {
+                libc::setpriority(libc::PRIO_PROCESS, 0, nice);
+            }
             for fd in &fds {
                 let flags = libc::fcntl(*fd, libc::F_GETFD);
                 if flags >= 0 {
