@@ -36,6 +36,10 @@ pub struct Settings {
     /// Niceness given to every admitted job, so interactive apps keep the CPU
     /// when a job (an Xcode build, a test suite) spreads over every core. 0 turns it off.
     pub job_nice: i32,
+    /// macOS only: QoS ceiling (`taskpolicy -c`) for every admitted job. Nice alone cannot
+    /// protect long-lived daemons such as the OpenCode server, which run in the utility band;
+    /// a job clamped to the same band loses to them by niceness. None turns it off.
+    pub job_qos: Option<String>,
 }
 
 /// No limit on jobs at once: RAM, cores and load decide. Lock files are made as needed.
@@ -74,6 +78,13 @@ impl Settings {
             job_nice: env_parse("AGENT_BOUNCER_NICE")
                 .map(|n: i32| n.clamp(0, 19))
                 .unwrap_or(10),
+            job_qos: match std::env::var("AGENT_BOUNCER_QOS") {
+                Ok(v) if matches!(v.trim(), "off" | "none" | "0") => None,
+                Ok(v) if matches!(v.trim(), "utility" | "background" | "maintenance") => {
+                    Some(v.trim().to_string())
+                }
+                _ => Some("utility".to_string()),
+            },
         }
     }
 }

@@ -112,6 +112,7 @@ agent-bouncer log -n 50       # raw events as JSON lines
 | `AGENT_BOUNCER_MAX_COMPRESS` | 80 | MB per second the kernel compresses memory above which no new job starts, even if swap-outs are 0 (0 turns it off) |
 | `AGENT_BOUNCER_MAX_SWAPOUT` | 25 | MB per second written to swap above which no new job starts (0 turns it off) |
 | `AGENT_BOUNCER_MAX_CPU` | 90 | Busy CPU percent above which no job is admitted (100 turns the check off) |
+| `AGENT_BOUNCER_QOS` | utility | macOS only: QoS ceiling (`taskpolicy -c`: utility, background, maintenance, or off) for every admitted job, so jobs sit in the same scheduler band as long-lived daemons and lose to them by niceness |
 | `AGENT_BOUNCER_NICE` | 10 | Niceness (0 to 19) every admitted job runs at, so a build that spreads over all cores cannot starve the desktop (0 turns it off) |
 | `AGENT_BOUNCER_DIR` | `~/.local/state/agent-bouncer` | State and event log |
 

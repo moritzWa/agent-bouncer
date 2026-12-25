@@ -351,6 +351,13 @@ fn install_signal_handlers() {
     }
 }
 
+const TASKPOLICY: &str = "/usr/sbin/taskpolicy";
+
+fn qos_wrapper(settings: &Settings) -> Option<(&'static str, &str)> {
+    let clamp = settings.job_qos.as_deref()?;
+    (cfg!(target_os = "macos") && Path::new(TASKPOLICY).exists()).then_some((TASKPOLICY, clamp))
+}
+
 fn exec_directly(command: &[String]) -> i32 {
     let err = Command::new(&command[0]).args(&command[1..]).exec();
     eprintln!("agent-bouncer: cannot run {}: {err}", command[0]);
@@ -667,7 +674,14 @@ pub fn run(opts: RunOpts) -> i32 {
 
     let fds: Vec<i32> = held.iter().map(|(_, f)| f.as_raw_fd()).collect();
     let nice = settings.job_nice;
-    let mut command = Command::new(&opts.command[0]);
+    let mut command = match qos_wrapper(&settings) {
+        Some((taskpolicy, clamp)) => {
+            let mut c = Command::new(taskpolicy);
+            c.args(["-c", clamp, "--"]).arg(&opts.command[0]);
+            c
+        }
+        None => Command::new(&opts.command[0]),
+    };
     command
         .args(&opts.command[1..])
         .env("AGENT_BOUNCER_JOB", &job);

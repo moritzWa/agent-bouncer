@@ -393,6 +393,22 @@ fn jobs_run_at_lower_priority_so_the_desktop_stays_responsive() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn jobs_are_clamped_to_the_utility_qos_band_so_daemons_keep_the_cpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_output(dir.path(), 1, &["run", "--", "sh", "-c", "ps -M -p $$"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("20T"));
+    let out = bouncer(dir.path(), 1)
+        .env("AGENT_BOUNCER_QOS", "off")
+        .args(["run", "--", "sh", "-c", "ps -M -p $$"])
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("20T"));
+    let out = run_output(dir.path(), 1, &["run", "--", "sh", "-c", "exit 7"]);
+    assert_eq!(out.status.code(), Some(7));
+}
+
 #[test]
 fn status_and_stats_run() {
     let dir = tempfile::tempdir().unwrap();
